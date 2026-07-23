@@ -835,7 +835,7 @@ export class NotesEditor extends EventTarget {
             const posTop = posY - NOTE_HEIGHT / 2
             context.drawImage(respack.getNoteFromType(note.type), posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT);
             if (showsFrom)
-            context.fillText(note.parentNode.parentSeq.parentLine.id + "", posLeft + NOTE_WIDTH / 2, posTop + NOTE_HEIGHT + 20)
+                context.fillText(note.parentNode.parentSeq.parentLine.id + "", posLeft + NOTE_WIDTH / 2, posTop + NOTE_HEIGHT + 20)
             
             if (this.notesSelection.has(note)) {
                 context.save();
@@ -843,8 +843,12 @@ export class NotesEditor extends EventTarget {
                 context.fillRect(posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT);
                 context.restore();
             }
-            else if (this.selectedNote === note && !this.selectingTail) {
-                context.drawImage(Images.SELECT_NOTE, posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT)
+            else if (this.selectedNote === note) {
+                if (this.selectingTail) {
+                    context.drawImage(Images.SELECT_NOTE, posLeft, -end * timeRatio, NOTE_WIDTH, NOTE_HEIGHT)
+                } else {
+                    context.drawImage(Images.SELECT_NOTE, posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT)
+                }
             }
             this.selectionManager.add({
                 target: note,
@@ -855,8 +859,9 @@ export class NotesEditor extends EventTarget {
                 priority: isHold ? 1 : 2
             })
         }
+        
         if (isHold) {
-            context.drawImage(respack.HOLD_BODY, posLeft, -end * timeRatio, NOTE_WIDTH, (end - start) * timeRatio);
+            context.drawImage(respack.HOLD_BODY, posLeft, -end * timeRatio, NOTE_WIDTH, (end - start) * timeRatio - NOTE_HEIGHT / 2);
             this.selectionManager.add({
                 target: new HoldTail(note),
                 left: posLeft,
