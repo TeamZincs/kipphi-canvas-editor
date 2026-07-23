@@ -813,7 +813,7 @@ export class NotesEditor extends EventTarget {
             context.drawImage(respack.getNoteFromType(note.type), -NOTE_WIDTH / 2, -NOTE_HEIGHT / 2, NOTE_WIDTH, NOTE_HEIGHT)
             if (this.notesSelection.has(note)) {
                 context.save()
-                context.fillStyle = "#ADA9";
+                context.fillStyle = "#3F38";
                 context.fillRect(-NOTE_WIDTH / 2, -NOTE_HEIGHT / 2, NOTE_WIDTH, NOTE_HEIGHT)
                 context.restore()
             }
@@ -836,7 +836,7 @@ export class NotesEditor extends EventTarget {
             context.fillText(note.parentNode.parentSeq.parentLine.id + "", posLeft + NOTE_WIDTH / 2, posTop + NOTE_HEIGHT + 20)
             if (this.notesSelection.has(note)) {
                 context.save();
-                context.fillStyle = "#ADA9";
+                context.fillStyle = "#3F38";
                 context.fillRect(posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT);
                 context.restore();
             }
