@@ -738,7 +738,7 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
 
         // 抬高真正的目标序列之优先级
         selectionManager.setBasePriority(1);
-        this.drawSequence(this.target, beats, startBeats, endBeats, len ?? 0, len ?? 1);
+        this.drawSequence(this.target, beats, startBeats, endBeats, len ? (len - 1) : 0, len ?? 1);
         selectionManager.setBasePriority(0);
 
 
