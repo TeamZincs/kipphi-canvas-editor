@@ -771,7 +771,7 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
 
         // 我很少用do while循环。这里确实不需要检查第一次，肯定至少画出一根
         do {
-            const startNode = previousEndNode.next;
+            const startNode = previousEndNode.next!;
             const endNode = startNode.next;
             if (endNode.type === NodeType.TAIL) {
                 break;
@@ -782,27 +782,35 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
             const [endX, endY] = endXY;
             const topY = startY;
             const topEndY = endY;
-            const leftX = startX - NODE_WIDTH / 2; 
-            const leftEndX = endX - NODE_WIDTH / 2;
+
+            const sheight = this.selectedNode === startNode ? NODE_HEIGHT * 1.5 : NODE_HEIGHT;
+            const swidth = this.selectedNode === startNode ? NODE_WIDTH * 1.5 : NODE_WIDTH;
+            const eheight = this.selectedNode === endNode ? NODE_HEIGHT * 1.5 : NODE_HEIGHT;
+            const ewidth = this.selectedNode === endNode ? NODE_WIDTH * 1.5 : NODE_WIDTH;
+
+            const leftX = startX - swidth / 2; 
+            const leftEndX = endX - ewidth / 2;
+
 
             selectionManager.add({
                 target: startNode,
                 left: leftX,
-                top: topY - NODE_HEIGHT,
-                width: NODE_WIDTH,
-                height: NODE_HEIGHT,
+                top: topY - sheight,
+                width: swidth,
+                height: sheight,
                 priority: 1
             })
             selectionManager.add({
                 target: endNode,
                 left: leftEndX,
                 top: topEndY,
-                width: NODE_WIDTH,
-                height: NODE_HEIGHT,
+                width: ewidth,
+                height: eheight,
                 priority: 1
             })
 
             const selected = this.nodesSelection.has(startNode)
+            
 
             if (selected) {
                 context.save()
@@ -814,8 +822,8 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
             if (selected) {
                 context.restore()
             }
-            context.drawImage(START_NODE_IMG, leftX, topY - NODE_HEIGHT, NODE_WIDTH, NODE_HEIGHT)
-            context.drawImage(END_NODE_IMG, leftEndX, topEndY, NODE_WIDTH, NODE_HEIGHT)
+            context.drawImage(START_NODE_IMG, leftX, topY - sheight, swidth, sheight)
+            context.drawImage(END_NODE_IMG, leftEndX, topEndY, ewidth, eheight);
             // console.log(this.type, EventType.speed)
             if (this.type === EventType.speed) {
                 // console.log(startNode)
@@ -827,8 +835,8 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
             previousEndNode = endNode;
 
         } while (TC.toBeats((previousEndNode as EventEndNode<VT>).time) < endBeats)
-        if (previousEndNode.next.next.type === NodeType.TAIL) {
-            const lastStart = previousEndNode.next;
+        if (previousEndNode.next!.next.type === NodeType.TAIL) {
+            const lastStart = previousEndNode.next!;
             const startXY = this.calculatePos(beats, lastStart, index, total);
             const [startX, startY] = startXY;
             const topY = startY - NODE_HEIGHT;
@@ -1495,11 +1503,13 @@ export class TextEventSequenceEditor extends EventSequenceEditor<string> {
 
     override strokeCurve(context: CanvasRenderingContext2D, startNode: NonLastStartNode<string>, endNode: EventEndNode<string>, startXY: [number, number], endXY: [number, number], beats: number): void {
         drawLine(context, startXY[0], startXY[1], endXY[0], endXY[1]);
+        context.fillStyle = "#DDD";
         context.fillText(startNode.value, startXY[0], startXY[1]);
     }
 
     override strokeLastLineSegment(context: CanvasRenderingContext2D, startNode: EventStartNode<string>, startXY: [number, number]): void {
         drawLine(context, startXY[0], startXY[1], startXY[0], -this.clippingRect[3] / 2);
+        context.fillStyle = "#DDD";
         context.fillText(startNode.value, startXY[0], startXY[1]);
     }
 }
