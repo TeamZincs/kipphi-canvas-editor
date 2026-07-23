@@ -810,7 +810,8 @@ export class NotesEditor extends EventTarget {
             context.save();
             context.translate(posX, posY);
             context.rotate(rad);
-            context.drawImage(respack.getNoteFromType(note.type), -NOTE_WIDTH / 2, -NOTE_HEIGHT / 2, NOTE_WIDTH, NOTE_HEIGHT)
+            context.drawImage(respack.getNoteFromType(note.type), -NOTE_WIDTH / 2, -NOTE_HEIGHT / 2, NOTE_WIDTH, NOTE_HEIGHT);
+            
             if (this.notesSelection.has(note)) {
                 context.save()
                 context.fillStyle = "#3F38";
@@ -832,8 +833,10 @@ export class NotesEditor extends EventTarget {
             })
         } else {
             const posTop = posY - NOTE_HEIGHT / 2
-            context.drawImage(respack.getNoteFromType(note.type), posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT)
+            context.drawImage(respack.getNoteFromType(note.type), posLeft, posTop, NOTE_WIDTH, NOTE_HEIGHT);
+            if (showsFrom)
             context.fillText(note.parentNode.parentSeq.parentLine.id + "", posLeft + NOTE_WIDTH / 2, posTop + NOTE_HEIGHT + 20)
+            
             if (this.notesSelection.has(note)) {
                 context.save();
                 context.fillStyle = "#3F38";
