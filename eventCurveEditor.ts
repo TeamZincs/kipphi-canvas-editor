@@ -707,7 +707,7 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
             line &&
             [
                 EventType.moveX, EventType.moveY, EventType.alpha, EventType.rotate, EventType.speed,
-                EventType.scaleX, EventType.scaleY, EventType.color
+                EventType.scaleX, EventType.scaleY, EventType.color, EventType.text
             ].includes(this.type)
             && !line.group.isDefault()
         ) {
