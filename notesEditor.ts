@@ -498,13 +498,14 @@ export class NotesEditor extends EventTarget {
             context.fillText(`Copied: ${this.clipboard.size}`, textPosX, -height + 220);
         }
         if (this.targetNNList && this.targetNNList.timeRanges) {
+            context.font = "10px Phigros";
             context.fillText(
                 `Range: ${
                     this.targetNNList.timeRanges
-                        .map((range) => range[0] + "-" + range[1])
+                        .map((range) => range[0].toFixed(2) + "-" + range[1].toFixed(2))
                         .join(",")}`,
-                -100,
-                -height + 50
+                textPosX,
+                -height / 2
             )
         }
         context.restore()
