@@ -4,6 +4,7 @@ import { BezierEasing, BPMEndNode, BPMStartNode, ColorEasedEvaluator, EasedEvalu
 import { SelectionManager } from "./selectionManager";
 import { drawBezierCurve, getCanvasCoordFromEvent, getOffsetCoordFromEvent, getPercentile, on, type StripReadonly } from "./util";
 import { messages } from "./messages";
+import { rgb2hex } from "kipphi";
 
 
 
@@ -24,9 +25,23 @@ class KPABPMAffectedEvent extends KPAEvent {
     }
 }
 
+class KPALayerChangeEvent extends KPAEvent {
+    constructor(public readonly layer: "0" | "1" | "2" | "3" | "ex") {
+        super("layerchange");
+    }
+}
+
+class KPAEventTypeChangeEvent extends KPAEvent {
+    constructor(public readonly eventType: EventTypeName | "general") {
+        super("eventtypechange");
+    }
+}
+
 interface KPANodeEventMap {
     "nodeselected": KPANodeSelectedEvent;
     "nodescopeselected": KPANodeScopeselectedEvent;
+    "layerchange": KPALayerChangeEvent;
+    "eventtypechange": KPAEventTypeChangeEvent;
 }
 
 
@@ -90,7 +105,7 @@ const numericEventTypeKeys = ["moveX", "moveY", "alpha", "rotate", "speed", "eas
 type LayerID = "0" | "1" | "2" | "3" | "ex";
 type ChangeTargetOptions = { judgeLine?: JudgeLine, layerID?: LayerID };
 
-
+const ALL = 255;
 
 /**
  * @example
@@ -104,7 +119,7 @@ type ChangeTargetOptions = { judgeLine?: JudgeLine, layerID?: LayerID };
     eventSequenceEditors.changeTarget({ judgeLine: chart.judgeLines[0] });
     // 注意这句，不然容易出错
  */
-export class EventSequenceEditors {
+export class EventSequenceEditors extends EventTarget {
     selectState: SelectState;
     timeDivisor: number = 4;
 
@@ -123,6 +138,8 @@ export class EventSequenceEditors {
     readonly scaleX: NumericEventCurveEditor;
     readonly scaleY: NumericEventCurveEditor;
 
+    readonly general: GeneralEventSequencesEditor;
+
     lastBeats: number;
     easingBeats: number = 0;
 
@@ -135,6 +152,7 @@ export class EventSequenceEditors {
         public readonly operationList: O.OperationList,
         timeBasis: number
     ) {
+        super();
         this.init(timeBasis || 0);
     }
     init(timeBasis = 0) {
@@ -148,6 +166,8 @@ export class EventSequenceEditors {
         (this as StripReadonly<this>).color = new ColorEventSequenceEditor(EventType.color, this.canvas, this.clippingRect, this.operationList, this);
         this.color.timeBasis = timeBasis;
         this.bpm.target = this.operationList.chart.timeCalculator.bpmSequence; // 这个不会变
+        (this as StripReadonly<this>).general = new GeneralEventSequencesEditor(this.canvas, this.clippingRect, this.operationList, this);
+        this.general.timeBasis = timeBasis;
         on(["mousemove", "touchmove"], this.canvas, (event) => {
             this.activatedEditor.moveHandler(event);
             this.draw()
@@ -166,11 +186,11 @@ export class EventSequenceEditors {
         this.color = new ColorEventSequenceEditor(this.parent.clientHeight - barHeight, this.parent.clientWidth, this);
         this.color.active = false;
         */
-        this.activatedEditor = this.moveX;
-        this.moveX.active = true;
+        this.activatedEditor = this.general;
+        this.general.active = true;
 
     }
-    _selectedEditor: EventSequenceEditor<EventValueESType>;
+    _selectedEditor: EventSequenceEditorBase;
     get activatedEditor() {
         return this._selectedEditor
     }
@@ -209,23 +229,26 @@ export class EventSequenceEditors {
             
         this.targetLine = targetLine;
         this.selectedLayer = targetLayer;
+        this.general.targetLine = targetLine;
+        this.general.layer = targetLayer;
 
         if (targetLayer !== "ex") {
             if (oldSelectedLayer === "ex") {
-                this.activatedEditor = this.moveX;
+                this.changeTypeActively("general");
             }
             // 前四个类型
             (["moveX", "moveY", "alpha", "rotate"] as const).forEach((type) => {
                 const seq = this[type];
                 seq.targetLine = targetLine;
+                const layer = targetLine.eventLayers[targetLayer] ??= {}
                 seq.target =
-                    targetLine.eventLayers[targetLayer][type]
+                    layer[type]
                 // 这里不要创建序列，因为可能不需要序列
                 
             });
         } else {
             if (oldSelectedLayer !== "ex") {
-                this.activatedEditor = this.scaleX;
+                this.changeTypeActively("general");
             }
             // 缩放
             (["scaleX", "scaleY"] as const).forEach((type) => {
@@ -283,7 +306,24 @@ export class EventSequenceEditors {
             editor.addEventListener(type, listener, options)
         }
     }
+    returnToGeneralActively() {
+        this.changeTypeActively("general");
+    }
+    changeLayerActively(layer: "0" | "1" | "2" | "3" | "ex") {
+        this.changeTarget({layerID: layer});
+        this.dispatchEvent(new KPALayerChangeEvent(layer));
+    }
+    changeTypeActively(type: EventTypeName | "general") {
+        this.activatedEditor = this[type];
+        
+        this.dispatchEvent(new KPAEventTypeChangeEvent(type));
+    }
+    override addEventListener<T extends keyof KPANodeEventMap>(type: T, callback: (event: KPANodeEventMap[T]) => void): void {
+        super.addEventListener(type, callback);
+    }
 }
+
+
 
 
 
@@ -370,30 +410,11 @@ function divideOrMul(gridSpan: number, maximum: number)  {
 }
 
 
-
-/**
- * 事件序列编辑器基类。
- * 
- * 简单介绍三个矩阵：
- * - `matrix`: 用于事件实际值到编辑器坐标转换（仅`NumericEventCurveEditor`使用）
- * - `canvasMatrix`：用于编辑器坐标到Canvas坐标转换，该矩阵等价于`context.getTransform()`
- * - `elementMatrix`：用于元素`offsetX`/`offsetY`到Canvas坐标的转换。（即，有时候Canvas的`width`和`height`不为物理大小）
- * 
- * 
- */
-export abstract class EventSequenceEditor<VT extends EventValueESType> extends EventTarget {
-    readonly valueType: EventValueTypeOfType<VT>;
-
+export abstract class EventSequenceEditorBase extends EventTarget {
     targetLine: JudgeLine;
-    target: EventNodeSequence<VT>;
-    targetEasing?: TemplateEasing;
 
     innerHeight: number;
     innerWidth: number;
-
-    nodeHeight = 30;
-    nodeWidth = 30;
-
 
     readonly context: CanvasRenderingContext2D;
     timeRatio: number;
@@ -403,41 +424,14 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
     /** [-0.5, 0.5] */
     timeBasis: number = 0;
 
-
-
     timeGridColor = "rgb(120, 255, 170)";
-
-    
-    /** 用于范围选取框的颜色 */
-    scopingColor = "#FAA";
 
     padding: number;
 
-
-    state: EventCurveEditorState;
-
-
-    _selectedNode: WeakRef<EventStartNode | EventEndNode>;
-
-    newNodeState: NewNodeState = NewNodeState.controlsBoth;
-    selectState: SelectState;
-    lastSelectState: SelectState = SelectState.extend;
-
-
-    selectedNode: EventStartNode<VT> | EventEndNode<VT> = null;
-
-    autoRangeEnabled: boolean = true;
-
-
     active = false;
 
-
-    clipboard: Set<EventStartNode<VT>> = new Set();
-    nodesSelection: Set<EventStartNode<VT>> = new Set();
-
-    
     constructor(
-        public readonly type: EventType,
+        public readonly type: EventType | 255,
         
         public readonly canvas: HTMLCanvasElement,
         public clippingRect: LTWH,
@@ -445,14 +439,8 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         public readonly parentEditorSet: EventSequenceEditors
     ) {
         super();
-        if (type === EventType.alpha) {
-            this.autoRangeEnabled = false;
-        }
-        this.state = EventCurveEditorState.select
-
 
         this.selectionManager = new SelectionManager()
-
 
         this.padding = 14;
         this.innerHeight = clippingRect[3] - this.padding * 2;
@@ -472,7 +460,6 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         this.context = this.canvas.getContext("2d");
         this.context.font = "30px Phigros"
 
-
         this.timeSpan = 4
         this.timeRatio = this.innerHeight / this.timeSpan;
         this.timeGridInterval = 1;
@@ -481,10 +468,6 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         
         // 下面有一堆监听器
         // #region
-        
-
-        
-
     
         this.mouseIn = false;
         this.canvas.addEventListener("mouseenter", () => {
@@ -493,7 +476,400 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         this.canvas.addEventListener("mouseleave", () => {
             this.mouseIn = false;
         });
+        // #endregion
         
+    }
+    override addEventListener<T extends keyof KPANodeEventMap>(
+        type: T,
+        listener: (event: KPANodeEventMap[T]) => void, 
+        options?: EventListenerOptions
+    ): void 
+    {
+        super.addEventListener(type, listener, options);
+    }
+
+
+        
+    updateMatrix() {
+        this.canvasMatrix = Matrix33.fromDOMMatrix(this.context.getTransform());
+        this.canvasMatrixInverted = this.canvasMatrix.invert();
+    }
+    abstract moveHandler(event: MouseEvent | TouchEvent): void;
+    abstract downHandler(event: MouseEvent | TouchEvent): void;
+    abstract upHandler(event: MouseEvent | TouchEvent): void;
+
+
+    
+
+    initContext() {
+        const centerX = this.clippingRect[0] + this.clippingRect[2] / 2;
+        const centerY = this.clippingRect[1] + this.clippingRect[3] / 2;
+        this.context.setTransform(1, 0, 0, 1, centerX, centerY);
+        // a c e
+        // b d f
+        this.context.strokeStyle = "#EEE"
+        this.context.fillStyle = "#333"
+        this.context.lineWidth = 2
+    }
+    drawCoordination(beats: number) {
+        const [boundLeft, boundTop, boundWidth, boundHeight] = this.clippingRect;
+        const {innerHeight, innerWidth} = this;
+        const {
+            timeGridInterval: timeGridSpan,
+            timeRatio, context, timeBasis} = this;
+        
+        const timeDivisor = this.parentEditorSet.timeDivisor
+        context.clearRect(-boundWidth / 2, -boundHeight / 2, boundWidth, boundHeight)
+        context.fillStyle = "#333d";
+        context.fillRect(-boundWidth / 2, -boundHeight / 2, boundWidth, boundHeight)
+        // const beatCents = beats * 100
+        // const middleValue = Math.round(-this.basis / this.valueRatio)
+        // const basis = -medianOf(valueRange) / lengthOf(valueRange) * this.innerHeight;
+        // 计算上下界
+        context.save()
+        context.fillStyle = "#AAA"
+        context.font = "30px phigros"
+        const textPosX = -this.innerWidth / 2 + 10;
+        const canvasPoint = this.canvasPoint;
+        if (canvasPoint) {
+            this.context.fillText(`Cursor: ${canvasPoint.x.toFixed(3)}, ${canvasPoint.y.toFixed(3)}`, textPosX, -150)
+        }
+        context.fillText("Beats: " + beats.toFixed(4), textPosX, -60)
+        const pointedTime = this.pointedTime;
+        if (pointedTime) {
+            context.fillText(`PointedTime: ${pointedTime[0]}:${pointedTime[1]}/${pointedTime[2]}`, textPosX, -30);
+        }
+
+        context.restore()
+        context.save()
+        context.strokeStyle = this.timeGridColor;
+        context.fillStyle = this.timeGridColor;
+
+        context.lineWidth = 3;
+        
+        const yZero = innerHeight * timeBasis;
+        const stopBeats = Math.ceil((beats + this.timeSpan * (0.5 + timeBasis)) / timeGridSpan) * timeGridSpan;
+        const startBeats = Math.ceil((beats + this.timeSpan * (-0.5 + timeBasis)) / timeGridSpan - 1) * timeGridSpan;
+        for (let time = startBeats; time < stopBeats; time += timeGridSpan) {
+            const positionY = (time - beats)  * timeRatio - yZero;
+            drawLine(context, innerWidth / 2, -positionY, -innerWidth / 2, -positionY);
+            context.fillText(time + "", -innerWidth / 2 + 10, -positionY)
+
+            
+            context.save()
+            context.lineWidth = 1
+            for (let i = 1; i < timeDivisor; i++) {
+                const minorPosY = (time + i / timeDivisor - beats) * timeRatio - yZero;
+                drawLine(context, innerWidth / 2, -minorPosY, -innerWidth / 2, -minorPosY)
+            }
+            context.restore()
+        }
+        context.restore()
+        context.lineWidth = 3;
+        drawLine(context, innerWidth / 2, yZero, -innerWidth / 2, yZero)
+        context.strokeStyle = "#EEE";
+    }
+    draw(beats?: number) {
+        beats = beats || this.lastBeats || 0;
+        this.updateMatrix()
+        const {
+            context,
+            selectionManager
+        }= this
+        selectionManager.refresh()
+        this.drawCoordination(beats);
+        
+        this.lastBeats = beats;
+    }
+
+    protected notify(message: string) {
+        this.parentEditorSet.notify(message);
+    }
+    // begin 以下朝生夕死，不配置不可读的状态。如果你觉得哪个应该是可读的，请提issue拷打杨哲思
+    protected selectionManager: SelectionManager<any>;
+    protected canvasPoint: Coordinate;
+    // private pointedValue: number; 这个不能用，在子类里面才声明它
+
+
+    /** 从f64（TC.toBeats(time)）到TimeT的映射 ECE暂时没这东西，NE才有
+    private timeMap: Map<number, TimeT> = new Map();*/
+    protected pointedTime: TimeT;
+    protected drawn: boolean;
+
+    
+
+    protected canvasMatrix: Matrix33;
+    protected canvasMatrixInverted: Matrix33;
+    // end 朝生夕死
+
+    // begin 这些也是内部使用，但是活得久（可能）
+    /** 上次渲染时的拍数 */
+    public lastBeats: number;
+    protected mouseIn: boolean;
+
+
+    /** 画布坐标系到元素坐标系的映射，大小改变自动更新 */
+    protected elementMatrix: Matrix33;
+    /** 元素坐标系到画布坐标系的映射，大小改变自动更新 */
+    protected elementMatrixInverted: Matrix33;
+    // end
+}
+
+
+
+export class GeneralEventSequencesEditor extends EventSequenceEditorBase {
+    layer: "0" | "1" | "2" | "3" | "ex" = "0";
+    layerButtons: Path2D[] = []
+    constructor(
+        canvas: HTMLCanvasElement,
+        clippingRect: LTWH,
+        operationList: O.OperationList,
+        parent: EventSequenceEditors
+    ) {
+        super(255, canvas, clippingRect, operationList, parent);
+        this.targetLine = operationList.chart.judgeLines[0];
+        for (let i = 0; i < 5; i++) {
+            const path = new Path2D();
+            path.roundRect(-0.475 * this.innerWidth, -0.475 * this.innerHeight + 45 * i, 40, 40, 5);
+            this.layerButtons.push(path);
+        }
+    }
+    override draw(beats: number) {
+        beats = beats || this.lastBeats || 0;
+        this.updateMatrix()
+        const {
+            context,
+            selectionManager,
+            innerWidth,
+            innerHeight
+        }= this
+        selectionManager.refresh();
+        this.drawCoordination(beats);
+        context.save();
+        context.textAlign = "center";
+        context.font = "20px Phigros";
+        const startBeats = beats - this.timeSpan * (0.5 + this.timeBasis);
+        const endBeats = beats + this.timeSpan * (0.5 + this.timeBasis);
+
+        const unit = this.innerWidth / 7;
+        const layer = this.layer
+
+        if (layer === "ex") {
+            this.drawSequence(beats, startBeats, endBeats, "scaleX", this.targetLine.extendedLayer.scaleX, -2 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "scaleY", this.targetLine.extendedLayer.scaleY, -1 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "color", this.targetLine.extendedLayer.color, 0 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "text", this.targetLine.extendedLayer.text, 1 * unit);
+        } else {
+            if (!this.targetLine.eventLayers[layer]) {
+                return;
+            }
+            this.drawSequence(beats, startBeats, endBeats, "moveX", this.targetLine.eventLayers[layer].moveX, -2 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "moveY", this.targetLine.eventLayers[layer].moveY, -1 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "rotate", this.targetLine.eventLayers[layer].rotate, 0 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "alpha", this.targetLine.eventLayers[layer].alpha, 1 * unit);
+            this.drawSequence(beats, startBeats, endBeats, "speed", this.targetLine.speedSequence, 3 * unit);
+        }
+        
+        const createButton = (i: number, text: string) => {
+            const path = this.layerButtons[i];
+            context.fillStyle = text === this.layer ? "#DDD" : "#DDD7";
+            context.fill(path);
+            context.fillStyle = "#222";
+            context.fillText(text, -0.475 * this.innerWidth + 20, -0.475 * this.innerHeight + 45 * i + 10);
+        }
+        createButton(0, "0");
+        createButton(1, "1");
+        createButton(2, "2");
+        createButton(3, "3");
+        createButton(4, "ex");
+
+
+        context.restore();
+        this.lastBeats = beats;
+    }
+    drawSequence(beats: number, startBeats: number, endBeats: number, type: string, sequence: EventNodeSequence<any>, offset: number) {
+        const sequenceWidth = this.innerWidth / 7 - this.padding;
+        const context = this.context;
+        const timeRatio = this.timeRatio;
+        const yZero = this.innerHeight * this.timeBasis;
+        const selectionManager = this.selectionManager;
+
+        const eq = (a: EventValueESType, b: EventValueESType) => {
+            if (Array.isArray(a)) {
+                return Array.isArray(b) && a.length === b.length && a.every((v, i) => v === b[i])
+            } else {
+                return a === b;
+            }
+        }
+        const display = (v: EventValueESType) => {
+            if (Array.isArray(v)) {
+                return "#" + rgb2hex(v).toString(16).toUpperCase().padStart(6, "0");
+            } else {
+                return v.toString()
+            }
+        }
+
+        if (sequence) {
+            let startNode = sequence.getNodeAt(startBeats);
+            while (true) {
+                const endNode = startNode.next;
+                if (TC.toBeats(startNode.time) > endBeats) {
+                    break;
+                }
+                
+                if (endNode.type === NodeType.TAIL) {
+                    const startY = (TC.toBeats(startNode.time) - beats) * timeRatio - yZero;
+                    context.fillStyle = "#3467";
+                    context.fillRect(offset - sequenceWidth / 2, -this.innerHeight, sequenceWidth, this.innerHeight - startY);
+                    context.fillStyle = "#DDD";
+                    context.textBaseline = "bottom";
+                    context.fillText(display(startNode.value), offset, -startY);
+                    break;
+                }
+
+
+                const startY = (TC.toBeats(startNode.time) - beats) * timeRatio - yZero;
+                const endY = (TC.toBeats(endNode.time) - beats) * timeRatio - yZero;
+
+                if (eq(startNode.value, endNode.value)) {
+                    context.fillStyle = "#34A7";
+                } else {
+                    const gradient = context.createLinearGradient(0, -startY, 0, -endY);
+                    gradient.addColorStop(1, "#F427");
+                    gradient.addColorStop(0, "#6CF7");
+                    context.fillStyle = gradient;
+                }
+                context.fillRect(offset - sequenceWidth / 2, -endY, sequenceWidth, endY - startY);
+                
+                context.fillStyle = "#DDD";
+                context.textBaseline = "bottom";
+                context.fillText(display(startNode.value), offset, -startY);
+                context.textBaseline = "top";
+                context.fillText(display(endNode.value), offset, -endY);
+                startNode = endNode.next;
+            }
+        }
+        context.fillStyle = "#DDD";
+        context.textBaseline = "top";
+        context.fillText(type, offset, -this.innerHeight / 2);
+        selectionManager.add({
+            target: type,
+            left: offset - sequenceWidth / 2,
+            top: -this.innerHeight / 2,
+            width: sequenceWidth,
+            height: innerHeight,
+            priority: 0
+        })
+        
+    }
+    override moveHandler(event: MouseEvent | TouchEvent) {
+        
+        const canvasCoord =
+        this.canvasPoint = getCanvasCoordFromEvent(
+            event, this.canvas,
+            this.elementMatrixInverted,
+            this.canvasMatrixInverted
+        );
+    }
+    override upHandler(event: MouseEvent | TouchEvent): void {
+        
+    }
+    override downHandler(event: MouseEvent | TouchEvent): void {
+        const context = this.context;
+        const canvasCoord =
+        this.canvasPoint = getCanvasCoordFromEvent(
+            event, this.canvas,
+            this.elementMatrixInverted,
+            this.canvasMatrixInverted
+        );
+        const selectionManager = this.selectionManager;
+        const selection = selectionManager.click(canvasCoord.x, canvasCoord.y);
+        if (selection) {
+            this.parentEditorSet.changeTypeActively(selection.target);
+        }
+        const layerMapping = ["0", "1", "2", "3", "ex"] as const;
+        context.save()
+        context.resetTransform();
+        for (let i = 0; i < 5; i++) {
+            const path = this.layerButtons[i];
+            if (context.isPointInPath(path, canvasCoord.x, canvasCoord.y)) {
+                const layer = layerMapping[i];
+                if (layer !== this.layer) {
+                    this.parentEditorSet.changeLayerActively(layer);
+                }
+            }
+        }
+        context.restore();
+    }
+    override updateMatrix(): void {
+        super.updateMatrix();
+        this.timeRatio = this.innerHeight / this.timeSpan;
+    }
+}
+
+/**
+ * 事件序列编辑器基类。
+ * 
+ * 简单介绍三个矩阵：
+ * - `matrix`: 用于事件实际值到编辑器坐标转换（仅`NumericEventCurveEditor`使用）
+ * - `canvasMatrix`：用于编辑器坐标到Canvas坐标转换，该矩阵等价于`context.getTransform()`
+ * - `elementMatrix`：用于元素`offsetX`/`offsetY`到Canvas坐标的转换。（即，有时候Canvas的`width`和`height`不为物理大小）
+ * 
+ * 
+ */
+export abstract class EventSequenceEditor<VT extends EventValueESType> extends EventSequenceEditorBase {
+    readonly valueType: EventValueTypeOfType<VT>;
+    override readonly type: EventType;
+
+    target: EventNodeSequence<VT>;
+    targetEasing?: TemplateEasing;
+
+    nodeHeight = 30;
+    nodeWidth = 30;
+    
+    /** 用于范围选取框的颜色 */
+    scopingColor = "#FAA";
+
+    state: EventCurveEditorState;
+
+
+    _selectedNode: WeakRef<EventStartNode | EventEndNode>;
+
+    newNodeState: NewNodeState = NewNodeState.controlsBoth;
+    selectState: SelectState;
+    lastSelectState: SelectState = SelectState.extend;
+
+
+    selectedNode: EventStartNode<VT> | EventEndNode<VT> = null;
+
+    autoRangeEnabled: boolean = true;
+
+    clipboard: Set<EventStartNode<VT>> = new Set();
+    nodesSelection: Set<EventStartNode<VT>> = new Set();
+
+    
+    constructor(
+        type: EventType,
+        canvas: HTMLCanvasElement,
+        clippingRect: LTWH,
+        operationList: O.OperationList,
+        parentEditorSet: EventSequenceEditors
+    ) {
+        super(type, canvas, clippingRect, operationList, parentEditorSet);
+        if (type === EventType.alpha) {
+            this.autoRangeEnabled = false;
+        }
+        this.state = EventCurveEditorState.select
+
+
+        this.selectionManager = new SelectionManager()
+
+
+       
+
+        
+        // 下面有一堆监听器
+        // #region
         window.addEventListener("keydown", (e: KeyboardEvent) => { // 踩坑：Canvas不能获得焦点
             if (!this.mouseIn || !this.active) {
                 return;
@@ -556,16 +932,6 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         super.addEventListener(type, listener, options);
     }
 
-
-        
-    updateMatrix() {
-        this.canvasMatrix = Matrix33.fromDOMMatrix(this.context.getTransform());
-        this.canvasMatrixInverted = this.canvasMatrix.invert();
-    }
-    abstract moveHandler(event: MouseEvent | TouchEvent): void;
-    abstract downHandler(event: MouseEvent | TouchEvent): void;
-    abstract upHandler(event: MouseEvent | TouchEvent): void;
-
     placeNode(value: VT) {
         const time: TimeT = this.pointedTime;
         const prev = this.target.getNodeAt(TC.toBeats(time))
@@ -591,19 +957,7 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         this.selectedNode = node;
     }
 
-    
-
-    initContext() {
-        const centerX = this.clippingRect[0] + this.clippingRect[2] / 2;
-        const centerY = this.clippingRect[1] + this.clippingRect[3] / 2;
-        this.context.setTransform(1, 0, 0, 1, centerX, centerY);
-        // a c e
-        // b d f
-        this.context.strokeStyle = "#EEE"
-        this.context.fillStyle = "#333"
-        this.context.lineWidth = 2
-    }
-    drawCoordination(beats: number) {
+    override drawCoordination(beats: number) {
         const [boundLeft, boundTop, boundWidth, boundHeight] = this.clippingRect;
         const {innerHeight, innerWidth} = this;
         const {
@@ -669,7 +1023,14 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         drawLine(context, innerWidth / 2, yZero, -innerWidth / 2, yZero)
         context.strokeStyle = "#EEE";
     }
-    draw(beats?: number) {
+    override draw(beats?: number) {
+        beats = beats || this.lastBeats || 0;
+        this.updateMatrix()
+        const {
+            context,
+            selectionManager
+        }= this
+        selectionManager.refresh()
         if (!this.target) {
             const context = this.context
             context.save();
@@ -683,17 +1044,11 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
                     this.parentEditorSet.selectedLayer,
                     EventType[this.type]
                 )
-                : messages.NO_TARGET_EASING(), 0, 0)
+                : messages.NO_TARGET_EASING(), 0, 0);
             context.restore();
+            this.putReturnButton();
             return;
         }
-        beats = beats || this.lastBeats || 0;
-        this.updateMatrix()
-        const {
-            context,
-            selectionManager
-        }= this
-        selectionManager.refresh()
         this.drawCoordination(beats)
         const startBeats = beats - this.timeSpan * (0.5 + this.timeBasis);
         const endBeats = beats + this.timeSpan * (0.5 + this.timeBasis);
@@ -741,8 +1096,8 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
         this.drawSequence(this.target, beats, startBeats, endBeats, len ? (len - 1) : 0, len ?? 1);
         selectionManager.setBasePriority(0);
 
+        this.putReturnButton();
 
-        
         if (this.state === EventCurveEditorState.selectingScope) {
             const {startingCanvasPoint, canvasPoint} = this;
             context.save()
@@ -752,6 +1107,26 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
             context.restore()
         }
         this.lastBeats = beats;
+    }
+    putReturnButton() {
+        const {context, selectionManager} = this;
+        context.save()
+        context.fillStyle = "#DDD7"
+        context.fillRect(-this.innerWidth / 2, -this.innerHeight / 2, this.innerWidth / 4, this.innerHeight / 20);
+        context.fillStyle = "#111";
+        context.textAlign = "center";
+        context.textBaseline = "top"
+        context.fillText("←general", -this.innerWidth * 0.375, -this.innerHeight / 2 + 4);
+        context.restore()
+
+        selectionManager.add({
+            left: -this.innerWidth / 2,
+            top: -this.innerHeight / 2,
+            width: this.innerWidth / 4,
+            height: this.innerHeight / 20,
+            target: "return",
+            priority: 10
+        })
     }
     drawSequence(
         sequence: EventNodeSequence<VT>, beats: number,
@@ -979,41 +1354,15 @@ export abstract class EventSequenceEditor<VT extends EventValueESType> extends E
     
     }
 
-    protected notify(message: string) {
-        this.parentEditorSet.notify(message);
-    }
     // begin 以下朝生夕死，不配置不可读的状态。如果你觉得哪个应该是可读的，请提issue拷打杨哲思
-    protected selectionManager: SelectionManager<EventStartNode<VT> | EventEndNode<VT>>;
+    protected override selectionManager: SelectionManager<EventStartNode<VT> | EventEndNode<VT> | "return">;
     protected startingPoint: Coordinate;
     protected startingCanvasPoint: Coordinate;
-    protected canvasPoint: Coordinate;
     protected wasEditing: boolean;
     // private pointedValue: number; 这个不能用，在子类里面才声明它
-
-
-    /** 从f64（TC.toBeats(time)）到TimeT的映射 ECE暂时没这东西，NE才有
-    private timeMap: Map<number, TimeT> = new Map();*/
-    protected pointedTime: TimeT;
-    protected drawn: boolean;
-
-    
-
-    protected canvasMatrix: Matrix33;
-    protected canvasMatrixInverted: Matrix33;
-    // end 朝生夕死
-
-    // begin 这些也是内部使用，但是活得久（可能）
-    /** 上次渲染时的拍数 */
-    public lastBeats: number;
-    protected mouseIn: boolean;
-
-
-    /** 画布坐标系到元素坐标系的映射，大小改变自动更新 */
-    protected elementMatrix: Matrix33;
-    /** 元素坐标系到画布坐标系的映射，大小改变自动更新 */
-    protected elementMatrixInverted: Matrix33;
-    // end
 }
+
+const isReturn = (e: {target: any}) => e && e.target === "return";
 
 export class NumericEventCurveEditor extends EventSequenceEditor<number> {
     override readonly valueType = EventValueType.numeric;
@@ -1132,14 +1481,17 @@ export class NumericEventCurveEditor extends EventSequenceEditor<number> {
         );
         
         const coord = canvasCoord.mul(this.matrixInverted);
-        this.canvasPoint = canvasCoord;
+        if (isReturn(this.selectionManager.click(canvasCoord))) {
+            this.parentEditorSet.returnToGeneralActively();
+            return;
+        }
         // console.log("ECECoord:" , [x, y])
         switch (this.state) {
             case EventCurveEditorState.select:
             case EventCurveEditorState.selecting:
                 const snode = this.selectionManager.click(canvasCoord)
                 this.state = !snode ? EventCurveEditorState.select : EventCurveEditorState.selecting;
-                if (snode) {
+                if (snode && snode.target instanceof EventNode) {
                     this.selectedNode = snode.target
                     this.dispatchEvent(new KPANodeSelectedEvent(this.selectedNode));
                 }
@@ -1412,23 +1764,27 @@ export class TextEventSequenceEditor extends EventSequenceEditor<string> {
     }
     
     downHandler(event: MouseEvent | TouchEvent) {
-        if (!this.target) {
-            this.createTarget();
-            return;
-        }
         const canvasCoord =
         this.canvasPoint = getCanvasCoordFromEvent(
             event, this.canvas,
             this.elementMatrixInverted,
             this.canvasMatrixInverted
         );
+        if (isReturn(this.selectionManager.click(canvasCoord))) {
+            this.parentEditorSet.returnToGeneralActively();
+            return;
+        }
+        if (!this.target) {
+            this.createTarget();
+            return;
+        }
         // console.log("ECECoord:" , [x, y])
         switch (this.state) {
             case EventCurveEditorState.select:
             case EventCurveEditorState.selecting:
                 const snode = this.selectionManager.click(canvasCoord)
                 this.state = !snode ? EventCurveEditorState.select : EventCurveEditorState.selecting;
-                if (snode) {
+                if (snode && snode.target instanceof EventNode) {
                     this.selectedNode = snode.target
                     this.dispatchEvent(new KPANodeSelectedEvent(this.selectedNode));
                 }
@@ -1549,23 +1905,27 @@ export class ColorEventSequenceEditor extends EventSequenceEditor<RGB> {
     }
     
     downHandler(event: MouseEvent | TouchEvent) {
-        if (!this.target) {
-            this.createTarget();
-            return;
-        }
         const canvasCoord =
         this.canvasPoint = getCanvasCoordFromEvent(
             event, this.canvas,
             this.elementMatrixInverted,
             this.canvasMatrixInverted
         );
+        if (isReturn(this.selectionManager.click(canvasCoord))) {
+            this.parentEditorSet.returnToGeneralActively();
+            return;
+        }
+        if (!this.target) {
+            this.createTarget();
+            return;
+        }
         // console.log("ECECoord:" , [x, y])
         switch (this.state) {
             case EventCurveEditorState.select:
             case EventCurveEditorState.selecting:
                 const snode = this.selectionManager.click(canvasCoord)
                 this.state = !snode ? EventCurveEditorState.select : EventCurveEditorState.selecting;
-                if (snode) {
+                if (snode && snode.target instanceof EventNode) {
                     this.selectedNode = snode.target
                     this.dispatchEvent(new KPANodeSelectedEvent(this.selectedNode));
                 }
